@@ -1669,7 +1669,6 @@ class TraderApp(tk.Tk):
         ttk.Label(top, textvariable=self.connection_state_var).grid(row=0, column=1, sticky="w")
         ttk.Button(top, text="실전투자 로그인", command=self._open_rest_login_dialog).grid(row=0, column=2, padx=3)
         ttk.Button(top, text="운용 시작", command=self._start).grid(row=0, column=3, padx=3)
-        ttk.Button(top, text="운용 중지", command=self._stop).grid(row=0, column=4, padx=3)
         ttk.Button(top, text="기타", command=self._show_legacy_main).grid(row=0, column=5, padx=(10, 0))
 
         summary = ttk.Frame(dashboard)
