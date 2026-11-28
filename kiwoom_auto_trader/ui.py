@@ -1675,20 +1675,25 @@ class TraderApp(tk.Tk):
         summary = ttk.Frame(dashboard)
         summary.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         summary.columnconfigure(1, weight=1)
+        summary.columnconfigure(5, weight=1)
         ttk.Label(summary, text="총 거래 한도").grid(row=0, column=0, sticky="w")
         self.dashboard_capital_entry = ttk.Entry(summary, textvariable=self.capital_var, width=16)
         self.dashboard_capital_entry.grid(row=0, column=1, sticky="w", padx=(8, 6))
-        ttk.Button(summary, text="한도 저장", command=self._save_settings).grid(row=0, column=2, padx=(0, 14))
-        ttk.Label(summary, text="일봉 매매").grid(row=0, column=3, sticky="e")
+        ttk.Label(summary, text="원").grid(row=0, column=2, sticky="w", padx=(0, 6))
+        ttk.Button(summary, text="한도 적용", command=self._apply_dashboard_capital).grid(
+            row=0, column=3, padx=(0, 14)
+        )
+        ttk.Label(summary, text="일봉").grid(row=0, column=4, sticky="e")
         ttk.Scale(summary, from_=0, to=100, variable=self.close_buy_ratio_var,
-                  command=self._update_buy_ratio_labels, length=170).grid(row=0, column=4, padx=6)
-        ttk.Label(summary, text="시초가 매매").grid(row=0, column=5, sticky="w")
-        ttk.Label(summary, textvariable=self.open_buy_ratio_var).grid(row=0, column=6, padx=8)
-        ttk.Button(summary, text="비율 저장", command=self._save_strategy_profiles).grid(row=0, column=7)
-        ttk.Label(summary, text="키움 계좌").grid(row=0, column=8, padx=(18, 4))
-        ttk.Label(summary, textvariable=self.account_var).grid(row=0, column=9, sticky="w")
+                  command=self._update_buy_ratio_labels, length=150).grid(row=0, column=5, padx=6, sticky="ew")
+        ttk.Label(summary, text="시초가").grid(row=0, column=6, sticky="w")
+        ttk.Label(summary, textvariable=self.open_buy_ratio_var).grid(row=0, column=7, padx=6)
+        ttk.Button(summary, text="비율 저장", command=self._save_strategy_profiles).grid(row=0, column=8)
+        ttk.Label(summary, text="계좌").grid(row=0, column=9, padx=(12, 3))
+        ttk.Label(summary, textvariable=self.account_var).grid(row=0, column=10, sticky="w")
+        ttk.Button(summary, text="계좌 연결", command=self._open_rest_login_dialog).grid(row=0, column=11, padx=4)
         ttk.Label(summary, textvariable=self.account_summary_var).grid(
-            row=1, column=0, columnspan=10, sticky="w", pady=(4, 0)
+            row=1, column=0, columnspan=12, sticky="w", pady=(4, 0)
         )
 
         tables = ttk.PanedWindow(dashboard, orient="horizontal")
@@ -1765,6 +1770,29 @@ class TraderApp(tk.Tk):
             widget.grid_remove()
         self._dashboard.grid()
         self._refresh_dashboard()
+
+    def _apply_dashboard_capital(self) -> None:
+        amount = _parse_money_input(self.capital_var.get())
+        if amount <= 0:
+            messagebox.showwarning("운용 한도", "총 거래 한도는 0보다 큰 금액을 입력해 주세요.")
+            return
+        if not self._require_live_connection():
+            return
+        if not self._account_connection_confirmed(self.service.account_info):
+            messagebox.showwarning("계좌 연결", "키움 계좌 연결과 잔고 확인 후 운용 한도를 적용해 주세요.")
+            return
+        if self.service.balance_summary is None:
+            messagebox.showwarning("계좌 잔고", "계좌 잔고를 먼저 불러와 주문가능금액을 확인해 주세요.")
+            return
+        available = self.service.balance_summary.orderable_amount or self.service.balance_summary.deposit
+        if amount > available:
+            messagebox.showwarning("운용 한도", f"입력 한도는 주문가능금액 {available:,.0f}원을 넘을 수 없습니다.")
+            return
+        self.capital_var.set(f"{amount:.0f}")
+        self._save_settings()
+        self.service.total_capital_limit = amount
+        self.account_summary_var.set(f"총 운용 한도 {amount:,.0f}원 적용 · 종목별 한도와 합산 검증")
+
 
     def _show_legacy_main(self) -> None:
         self._dashboard.grid_remove()
