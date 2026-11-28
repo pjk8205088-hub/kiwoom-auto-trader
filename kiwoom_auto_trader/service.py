@@ -92,6 +92,7 @@ class AutoTradingService:
         self.symbol_name = ""
         self.max_capital = 1_000_000.0
         self.total_capital_limit = 1_000_000.0
+        self.close_buy_ratio = 50
         self.current_price = 0.0
         self.pattern_state: PatternState = "NONE"
         self.candles: list[Candle] = []
@@ -688,7 +689,10 @@ class AutoTradingService:
         engine = self._watch_engines.get(normalize_symbol(symbol))
         return engine.last_pdf_state if engine is not None else None
 
-    def plan_candidate_quantities(self, candidates: dict[str, str]) -> dict[str, int]:
+    def plan_candidate_quantities(
+        self, candidates: dict[str, str],
+        settings_by_symbol: dict[str, StrategySettings] | None = None,
+    ) -> dict[str, int]:
         """Size candidate orders against current account data without submitting them."""
         balance = self.balance_summary
         if balance is None:
@@ -700,6 +704,30 @@ class AutoTradingService:
             self.total_capital_limit - max(0.0, balance.total_evaluation),
         ))
         per_buy_budget = available / len(buys) if buys else 0.0
+        budgets: dict[str, float] = {}
+        if settings_by_symbol is not None:
+            ratio = max(0, min(100, int(self.close_buy_ratio))) / 100
+            buckets = {"CLOSE": [], "OPEN": []}
+            for symbol in buys:
+                settings = settings_by_symbol.get(symbol)
+                bucket = (settings.profile or {}).get("buyBudgetType") if settings else None
+                if bucket in buckets:
+                    buckets[bucket].append(symbol)
+            spent = {bucket: 0.0 for bucket in buckets}
+            for holding in balance.holdings:
+                settings = settings_by_symbol.get(normalize_symbol(holding.symbol))
+                bucket = (settings.profile or {}).get("buyBudgetType") if settings else None
+                if bucket in spent:
+                    spent[bucket] += max(0.0, holding.current_price * holding.quantity)
+            remaining = {
+                "CLOSE": max(0.0, self.total_capital_limit * ratio - spent["CLOSE"]),
+                "OPEN": max(0.0, self.total_capital_limit * (1 - ratio) - spent["OPEN"]),
+            }
+            requested = sum(remaining[bucket] for bucket in buckets if buckets[bucket])
+            scale = min(1.0, available / requested) if requested > 0 else 0.0
+            for bucket, symbols in buckets.items():
+                for symbol in symbols:
+                    budgets[symbol] = remaining[bucket] * scale / len(symbols)
         plan: dict[str, int] = {}
         for symbol, side in candidates.items():
             if side == "SELL" and holdings.get(symbol, 0) > 0:
@@ -707,7 +735,9 @@ class AutoTradingService:
             elif side == "BUY":
                 quote = self.watchlist_quotes.get(symbol)
                 price = quote.current_price if quote else 0.0
-                quantity = self.risk.calculate_quantity(per_buy_budget, price)
+                quantity = self.risk.calculate_quantity(
+                    budgets.get(symbol, 0.0) if settings_by_symbol is not None else per_buy_budget, price
+                )
                 if quantity > 0:
                     plan[symbol] = quantity
         return plan
@@ -852,7 +882,7 @@ class AutoTradingService:
         allow_real_order: bool,
     ) -> dict[str, str]:
         candidates = self.order_candidates(decisions, active)
-        plan = self.plan_candidate_quantities(candidates)
+        plan = self.plan_candidate_quantities(candidates, active)
         results: dict[str, str] = {}
         today = datetime.now().strftime("%Y%m%d")
         for symbol, side in candidates.items():

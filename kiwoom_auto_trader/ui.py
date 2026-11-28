@@ -608,6 +608,15 @@ class StrategySettingsPanel(ttk.Frame):
             variable = tk.StringVar(value=str(profile.get(key, "")))
             widget_type(basics, textvariable=variable, **options).grid(row=row, column=1, sticky="w", pady=3)
             self.field_vars[(index, (key,))] = (variable, int if key == "dmi_period" else str, None)
+        budget_options = {"미지정 (자동매수 보류)": "UNASSIGNED", "일봉 매매": "CLOSE", "시초가 매매": "OPEN"}
+        ttk.Label(basics, text="매수 예산 유형").grid(row=4, column=0, sticky="w", pady=3)
+        budget_var = tk.StringVar(value=next(
+            (label for label, value in budget_options.items() if value == profile.get("buyBudgetType")),
+            "미지정 (자동매수 보류)",
+        ))
+        ttk.Combobox(basics, textvariable=budget_var, values=tuple(budget_options),
+                     state="readonly", width=24).grid(row=4, column=1, sticky="w", pady=3)
+        self.field_vars[(index, ("buyBudgetType",))] = (budget_var, str, budget_options)
         for column, (key, label) in enumerate((("buyEnabled", "매수 허용"), ("sellEnabled", "매도 허용"))):
             variable = tk.BooleanVar(value=bool(profile.get(key, True)))
             ttk.Checkbutton(basics, text=label, variable=variable).grid(row=3, column=column, sticky="w", pady=(6, 0))
@@ -871,7 +880,9 @@ class TraderApp(tk.Tk):
         self._strategy_profile_path = Path.home() / "Documents" / "KiwoomAutoTrader" / "strategy_profiles.json"
         self._strategy_profiles = [new_profile(index) for index in range(20)]
         self._active_strategy_profile = 0
+        self._saved_close_buy_ratio = 50
         self._load_strategy_profiles()
+        self.service.close_buy_ratio = self._saved_close_buy_ratio
         self._strategy_settings_panel: StrategySettingsPanel | None = None
         self._build_ui()
         self._build_dashboard()
@@ -982,8 +993,8 @@ class TraderApp(tk.Tk):
         self.current_price_display_var = tk.StringVar(value="미조회")
         self.buy_percent_var = tk.StringVar(value="")
         self.sell_percent_var = tk.StringVar(value="")
-        self.close_buy_ratio_var = tk.IntVar(value=60)
-        self.open_buy_ratio_var = tk.StringVar(value="시초가 매수 40%")
+        self.close_buy_ratio_var = tk.IntVar(value=self._saved_close_buy_ratio)
+        self.open_buy_ratio_var = tk.StringVar(value="")
         self.buy_trigger_status_var = tk.StringVar(value="입력 후 설정 필요")
         self.sell_trigger_status_var = tk.StringVar(value="입력 후 설정 필요")
         self.allow_real_order_var = tk.BooleanVar(value=False)
@@ -1664,15 +1675,20 @@ class TraderApp(tk.Tk):
         summary = ttk.Frame(dashboard)
         summary.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         summary.columnconfigure(1, weight=1)
-        ttk.Label(summary, text="선택 종목 운용한도").grid(row=0, column=0, sticky="w")
-        ttk.Label(summary, textvariable=self.capital_var, font=("Malgun Gothic", 11, "bold")).grid(
-            row=0, column=1, sticky="w", padx=(8, 16)
-        )
-        ttk.Label(summary, text="종가·시초가 매수 비율").grid(row=0, column=2, sticky="e")
-        ttk.Label(summary, textvariable=self.open_buy_ratio_var).grid(row=0, column=3, padx=(8, 16))
-        ttk.Button(summary, text="설정", command=lambda: self._open_dashboard_profile(0)).grid(row=0, column=4)
+        ttk.Label(summary, text="총 거래 한도").grid(row=0, column=0, sticky="w")
+        self.dashboard_capital_entry = ttk.Entry(summary, textvariable=self.capital_var, width=16)
+        self.dashboard_capital_entry.grid(row=0, column=1, sticky="w", padx=(8, 6))
+        ttk.Button(summary, text="한도 저장", command=self._save_settings).grid(row=0, column=2, padx=(0, 14))
+        ttk.Label(summary, text="일봉 매매").grid(row=0, column=3, sticky="e")
+        ttk.Scale(summary, from_=0, to=100, variable=self.close_buy_ratio_var,
+                  command=self._update_buy_ratio_labels, length=170).grid(row=0, column=4, padx=6)
+        ttk.Label(summary, text="시초가 매매").grid(row=0, column=5, sticky="w")
+        ttk.Label(summary, textvariable=self.open_buy_ratio_var).grid(row=0, column=6, padx=8)
+        ttk.Button(summary, text="비율 저장", command=self._save_strategy_profiles).grid(row=0, column=7)
+        ttk.Label(summary, text="키움 계좌").grid(row=0, column=8, padx=(18, 4))
+        ttk.Label(summary, textvariable=self.account_var).grid(row=0, column=9, sticky="w")
         ttk.Label(summary, textvariable=self.account_summary_var).grid(
-            row=1, column=0, columnspan=5, sticky="w", pady=(4, 0)
+            row=1, column=0, columnspan=10, sticky="w", pady=(4, 0)
         )
 
         tables = ttk.PanedWindow(dashboard, orient="horizontal")
@@ -1684,23 +1700,36 @@ class TraderApp(tk.Tk):
         for panel in (left, right):
             panel.columnconfigure(0, weight=1)
             panel.rowconfigure(1, weight=1)
-        ttk.Button(left, text="거래종목 불러오기", command=self._open_watchlist_window).grid(
-            row=0, column=0, sticky="w", padx=5, pady=4
+        watch_actions = ttk.Frame(left)
+        watch_actions.grid(row=0, column=0, sticky="w", padx=5, pady=4)
+        ttk.Button(watch_actions, text="거래종목 등록", command=self._open_watchlist_window).pack(side="left")
+        ttk.Button(watch_actions, text="설정", command=self._open_selected_dashboard_watch_profile).pack(
+            side="left", padx=(5, 0)
+        )
+        ttk.Button(watch_actions, text="매수금지 전환", command=self._toggle_dashboard_buy).pack(
+            side="left", padx=(5, 0)
+        )
+        ttk.Button(watch_actions, text="삭제", command=self._remove_dashboard_watch).pack(
+            side="left", padx=(5, 0)
         )
         ttk.Button(right, text="보유종목 불러오기", command=self._request_balance).grid(
             row=0, column=0, sticky="w", padx=5, pady=4
         )
         self.dashboard_watch_table = ttk.Treeview(
-            left, columns=("종목", "종목명", "운용한도", "현재가", "감시상태"), show="headings"
+            left,
+            columns=("번호", "종목", "거래금액", "기본설정", "매수금지", "현재가", "비고"),
+            show="headings",
         )
         self.dashboard_hold_table = ttk.Treeview(
-            right, columns=("종목", "종목명", "시초가", "전일종가", "평균가", "보유금액", "보유수량"),
+            right,
+            columns=("번호", "종목", "보유금액", "보유수량", "수익률", "시초가", "전일종가", "평균가"),
             show="headings",
         )
         for table, panel in ((self.dashboard_watch_table, left), (self.dashboard_hold_table, right)):
             for column in table["columns"]:
                 table.heading(column, text=column)
-                table.column(column, width=105, minwidth=70, anchor="center", stretch=True)
+                width = 45 if column == "번호" else 95
+                table.column(column, width=width, minwidth=45, anchor="center", stretch=True)
             table.grid(row=1, column=0, sticky="nsew")
             scrollbar = ttk.Scrollbar(panel, orient="vertical", command=table.yview)
             scrollbar.grid(row=1, column=1, sticky="ns")
@@ -1711,29 +1740,20 @@ class TraderApp(tk.Tk):
         for column in range(3):
             lower.columnconfigure(column, weight=1, uniform="dashboard-lower")
         lower.rowconfigure(0, weight=1)
-        presets = ttk.LabelFrame(lower, text="기본설정")
-        presets.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
-        presets.columnconfigure(0, weight=1)
         self.dashboard_profile_buttons = []
+        self.dashboard_profile_vars = []
         for index in range(3):
-            button = ttk.Button(presets, command=lambda i=index: self._open_dashboard_profile(i))
-            button.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
+            panel = ttk.LabelFrame(lower, text=f"기본설정 {index + 1}")
+            panel.grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 5, 5 if index < 2 else 0))
+            panel.columnconfigure(0, weight=1)
+            summary_var = tk.StringVar()
+            ttk.Label(panel, textvariable=summary_var, justify="left", wraplength=350).grid(
+                row=0, column=0, sticky="nw", padx=10, pady=(10, 4)
+            )
+            button = ttk.Button(panel, text="설정 편집", command=lambda i=index: self._open_dashboard_profile(i))
+            button.grid(row=1, column=0, sticky="w", padx=10, pady=(0, 10))
             self.dashboard_profile_buttons.append(button)
-        conditions = ttk.LabelFrame(lower, text="매매 기준")
-        conditions.grid(row=0, column=1, sticky="nsew", padx=5)
-        self.dashboard_conditions_var = tk.StringVar()
-        ttk.Label(conditions, textvariable=self.dashboard_conditions_var, justify="left", wraplength=350).pack(
-            anchor="nw", padx=10, pady=10
-        )
-        averages = ttk.LabelFrame(lower, text="분봉·이평선 설정")
-        averages.grid(row=0, column=2, sticky="nsew", padx=(5, 0))
-        self.dashboard_averages_var = tk.StringVar()
-        ttk.Label(averages, textvariable=self.dashboard_averages_var, justify="left", wraplength=350).pack(
-            anchor="nw", padx=10, pady=10
-        )
-        ttk.Button(averages, text="선택 설정 편집", command=self._open_selected_dashboard_profile).pack(
-            anchor="w", padx=10
-        )
+            self.dashboard_profile_vars.append(summary_var)
         footer = ttk.Frame(dashboard)
         footer.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         ttk.Button(footer, text="조건검색", command=self._open_condition_search).pack(side="left")
@@ -1759,9 +1779,69 @@ class TraderApp(tk.Tk):
     def _open_selected_dashboard_profile(self) -> None:
         self._open_dashboard_profile(min(self._active_strategy_profile, 2))
 
+    def _selected_dashboard_symbol(self) -> str:
+        selection = self.dashboard_watch_table.selection()
+        return normalize_symbol(selection[0]) if selection else ""
+
+    def _dashboard_profile_index(self, symbol: str) -> int | None:
+        return next((index for index, profile in enumerate(self._strategy_profiles[:3])
+                     if normalize_symbol(profile.get("symbol", "")) == symbol), None)
+
+    def _open_selected_dashboard_watch_profile(self) -> None:
+        index = self._dashboard_profile_index(self._selected_dashboard_symbol())
+        if index is None:
+            messagebox.showinfo("설정 선택", "설정 1~3에 연결된 거래종목을 선택해 주세요.")
+            return
+        self._open_dashboard_profile(index)
+
+    def _toggle_dashboard_buy(self) -> None:
+        index = self._dashboard_profile_index(self._selected_dashboard_symbol())
+        if index is None:
+            messagebox.showinfo("매수금지", "설정 1~3에 연결된 거래종목을 선택해 주세요.")
+            return
+        profile = self._strategy_profiles[index]
+        enabled = not bool(profile.get("buyEnabled", True))
+        profile["buyEnabled"] = enabled
+        panel = self._strategy_settings_panel
+        if panel is not None:
+            panel.profiles[index]["buyEnabled"] = enabled
+            field = panel.field_vars.get((index, ("buyEnabled",)))
+            if field is not None:
+                field[0].set(enabled)
+        self._save_strategy_profiles()
+        self._refresh_dashboard()
+
+    def _remove_dashboard_watch(self) -> None:
+        symbol = self._selected_dashboard_symbol()
+        if not symbol:
+            messagebox.showinfo("거래종목 삭제", "삭제할 거래종목을 선택해 주세요.")
+            return
+        if self.service.running:
+            messagebox.showwarning("거래종목 삭제", "자동운용을 중지한 뒤 삭제해 주세요.")
+            return
+        if not messagebox.askyesno("거래종목 삭제", f"{symbol}의 감시 등록과 설정 연결을 해제할까요?"):
+            return
+        self.service.remove_watchlist_symbol(symbol)
+        for index, profile in enumerate(self._strategy_profiles[:3]):
+            if normalize_symbol(profile.get("symbol", "")) == symbol:
+                profile["symbol"] = ""
+                profile["symbol_name"] = ""
+                self._strategy_settings_panel.profiles[index]["symbol"] = ""
+                self._strategy_settings_panel.profiles[index]["symbol_name"] = ""
+                for key in ("symbol", "symbol_name"):
+                    field = self._strategy_settings_panel.field_vars.get((index, (key,)))
+                    if field is not None:
+                        field[0].set("")
+        self._save_strategy_profiles()
+        self._refresh_dashboard()
+
     def _refresh_dashboard(self) -> None:
         if not hasattr(self, "dashboard_watch_table"):
             return
+        selected_symbol = self._selected_dashboard_symbol()
+        self.dashboard_capital_entry.configure(
+            state="readonly" if self._selected_trading_baseline() is not None else "normal"
+        )
         for table in (self.dashboard_watch_table, self.dashboard_hold_table):
             for item in table.get_children():
                 table.delete(item)
@@ -1774,48 +1854,56 @@ class TraderApp(tk.Tk):
                     symbol=symbol, name=profile.get("symbol_name", "")
                 ))
                 shown.add(symbol)
-        for quote in watch:
+        profile_indices = {
+            normalize_symbol(profile.get("symbol", "")): index
+            for index, profile in enumerate(self._strategy_profiles[:3])
+            if normalize_symbol(profile.get("symbol", "")) not in ("", "000000")
+        }
+        for number, quote in enumerate(watch, start=1):
             baseline = self.service.storage.trading_baseline(quote.symbol)
-            self.dashboard_watch_table.insert("", "end", values=(
-                quote.symbol, quote.name or "-",
+            profile_index = profile_indices.get(quote.symbol)
+            linked = self._strategy_profiles[profile_index] if profile_index is not None else None
+            self.dashboard_watch_table.insert("", "end", iid=quote.symbol, values=(
+                number, quote.name or quote.symbol,
                 f"{baseline.capital_limit:,.0f}" if baseline else "-",
+                f"설정 {profile_index + 1}" if profile_index is not None else "미연결",
+                "OFF" if linked and not linked.get("buyEnabled", True) else "ON",
                 f"{quote.current_price:,.0f}" if quote.current_price > 0 else "-",
                 getattr(self, "_monitor_decisions", {}).get(quote.symbol, "감시 대기"),
             ))
+        if selected_symbol and self.dashboard_watch_table.exists(selected_symbol):
+            self.dashboard_watch_table.selection_set(selected_symbol)
         balance = self.service.balance_summary
-        for holding in balance.holdings if balance else ():
+        for number, holding in enumerate(balance.holdings if balance else (), start=1):
             quote = self.service.watchlist_quotes.get(normalize_symbol(holding.symbol))
             opening = quote.open_price if quote else 0
             previous = quote.current_price - quote.change if quote else 0
             self.dashboard_hold_table.insert("", "end", values=(
-                holding.symbol, holding.name or "-",
+                number, holding.name or holding.symbol,
+                f"{holding.current_price * holding.quantity:,.0f}", f"{holding.quantity:,}",
+                f"{holding.profit_rate:+.2f}%",
                 f"{opening:,.0f}" if opening > 0 else "-",
                 f"{previous:,.0f}" if previous > 0 else "-",
                 f"{holding.average_price:,.0f}",
-                f"{holding.current_price * holding.quantity:,.0f}", f"{holding.quantity:,}",
             ))
-        for index, button in enumerate(self.dashboard_profile_buttons):
+        for index, summary_var in enumerate(self.dashboard_profile_vars):
             profile = self._strategy_profiles[index]
             name = profile.get("symbol_name") or profile.get("symbol") or "종목 미지정"
-            button.configure(text=f"설정 {index + 1}  ·  {name}")
-        profile = self._strategy_profiles[min(self._active_strategy_profile, 2)]
-        pdf = profile.get("pdf", {})
-        minute = profile.get("bar", {}).get("minute", {})
-        self.dashboard_conditions_var.set(
-            f"종목  {profile.get('symbol_name') or '미지정'}\n"
-            f"매수  {'허용' if profile.get('buyEnabled', True) else '금지'}    "
-            f"매도  {'허용' if profile.get('sellEnabled', True) else '금지'}\n"
-            f"전일 종가·시초가  {pdf.get('conditionCombine', 'AND')}\n"
-            f"저점 반등  {pdf.get('reboundPct', 0)}%    "
-            f"손실 제한  {pdf.get('stopLossPct', 0)}%"
-        )
-        self.dashboard_averages_var.set(
-            f"분봉  {pdf.get('minuteInterval', 1)}분\n"
-            f"짧은 이평선  {minute.get('shortPeriod', 5)}    "
-            f"긴 이평선  {minute.get('longPeriod', 20)}\n"
-            f"일자별 이평선  {pdf.get('dailyShortPeriod', 5)} / "
-            f"{pdf.get('dailyLongPeriod', 7)}일"
-        )
+            pdf = profile.get("pdf", {})
+            minute = profile.get("bar", {}).get("minute", {})
+            budget_label = {"CLOSE": "일봉", "OPEN": "시초가"}.get(
+                profile.get("buyBudgetType"), "미지정 (자동매수 보류)"
+            )
+            summary_var.set(
+                f"{name}\n"
+                f"매수 예산: {budget_label}\n"
+                f"매수 {'허용' if profile.get('buyEnabled', True) else '금지'} · "
+                f"매도 {'허용' if profile.get('sellEnabled', True) else '금지'}\n"
+                f"분봉 {pdf.get('minuteInterval', 1)}분 · "
+                f"이평 {minute.get('shortPeriod', 5)}/{minute.get('longPeriod', 20)}\n"
+                f"전일 종가·시초가 {pdf.get('conditionCombine', 'AND')} · "
+                f"손실 제한 {pdf.get('stopLossPct', 0)}%"
+            )
 
     def _field(self, parent: ttk.Frame, label: str, variable: tk.StringVar, column: int) -> None:
         ttk.Label(parent, text=label).grid(row=0, column=column, sticky="w")
@@ -2248,7 +2336,7 @@ class TraderApp(tk.Tk):
         self.service.refresh_watchlist_quotes(tuple(settings))
         results = self.service.evaluate_watch_symbols(settings)
         candidates = self.service.order_candidates(results, settings)
-        quantities = self.service.plan_candidate_quantities(candidates)
+        quantities = self.service.plan_candidate_quantities(candidates, settings)
         self._monitor_decisions = {
             symbol: (
                 f"{candidates[symbol]} {quantities[symbol]:,}주 계획 · 주문 안 함 · {decision.reason}"
@@ -2342,6 +2430,8 @@ class TraderApp(tk.Tk):
             if any(not 1 <= int(item["dmi_period"]) <= 99 for item in self._strategy_profiles):
                 return
             self._active_strategy_profile = active
+            ratio = int(saved.get("close_buy_ratio", 50))
+            self._saved_close_buy_ratio = max(0, min(100, ratio))
         except (OSError, ValueError, TypeError, AttributeError):
             return
 
@@ -2349,9 +2439,14 @@ class TraderApp(tk.Tk):
         path = self._strategy_profile_path
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(path.suffix + ".tmp")
-        payload = {"active": self._active_strategy_profile, "profiles": self._strategy_profiles}
+        payload = {
+            "active": self._active_strategy_profile,
+            "close_buy_ratio": self.close_buy_ratio_var.get(),
+            "profiles": self._strategy_profiles,
+        }
         temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(path)
+        self.service.close_buy_ratio = max(0, min(100, int(self.close_buy_ratio_var.get())))
 
     def _save_settings(self) -> None:
         settings = StrategySettings(dmi_period=max(1, int(float(self.dmi_period_var.get()))))
@@ -4176,7 +4271,7 @@ class TraderApp(tk.Tk):
     def _update_buy_ratio_labels(self, _value=None) -> None:
         close_ratio = max(0, min(100, int(round(float(self.close_buy_ratio_var.get())))))
         self.close_buy_ratio_var.set(close_ratio)
-        self.open_buy_ratio_var.set(f"종가 {close_ratio}% · 시초가 {100 - close_ratio}%")
+        self.open_buy_ratio_var.set(f"일봉 {close_ratio}% · 시초가 {100 - close_ratio}%")
 
     def _order_quantity(self) -> int:
         return _parse_order_quantity(self.order_qty_var.get())

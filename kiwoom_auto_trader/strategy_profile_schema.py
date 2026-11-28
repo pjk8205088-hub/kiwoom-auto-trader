@@ -18,6 +18,7 @@ _PROFILE = {
     "name": "기본",
     "buyEnabled": True,
     "sellEnabled": True,
+    "buyBudgetType": "UNASSIGNED",
     "pdf": {
         "enabled": False, "conditionCombine": "AND", "shortOnly": False,
         "minuteInterval": 1,
@@ -71,6 +72,7 @@ GROUP_LABELS = {
     "minute": "분봉 가격 흐름", "daily": "일봉 가격 흐름", "candle": "캔들 모양",
     "pivot": "최근 고점·저점", "detailAverages": "세부 이동평균선",
     "buyEnabled": "매수 허용", "sellEnabled": "매도 허용",
+    "buyBudgetType": "매수 예산 유형",
 }
 FIELD_LABELS = {
     "buyStart": "매수 시작 시각", "buyEnd": "매수 종료 시각",
@@ -116,6 +118,7 @@ FIELD_LABELS = {
     "Y04_timeWindow": "정한 시간 외 매도 제한",
 }
 CHOICES = {
+    "buyBudgetType": {"UNASSIGNED": "미지정 (자동매수 보류)", "CLOSE": "일봉 매매", "OPEN": "시초가 매매"},
     "combine": {"BOTH": "분봉과 일봉 모두", "MINUTE_ONLY": "분봉만", "DAILY_ONLY": "일봉만"},
     "conditionCombine": {"AND": "전일 종가와 시초가 모두", "OR": "전일 종가 또는 시초가"},
     "dojiCountsAs": {"NEITHER": "상승·하락 아님", "BULLISH": "양봉으로 판단", "BEARISH": "음봉으로 판단"},
@@ -179,7 +182,9 @@ def validate_profile(profile, index):
         if symbol and not str(profile.get("symbol_name", "")).strip():
             errors.append("회사명: 연결 종목번호를 입력하면 회사명도 입력해 주세요")
         for key, options in CHOICES.items():
-            if key == "dojiCountsAs":
+            if key == "buyBudgetType":
+                selected = profile[key]
+            elif key == "dojiCountsAs":
                 selected = profile["bar"]["candle"][key]
             elif key == "sellPriceType":
                 selected = profile["order"][key]

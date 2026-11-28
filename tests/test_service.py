@@ -287,6 +287,7 @@ class AutoTradingServiceTests(unittest.TestCase):
             api = Api()
             service.kiwoom_api = api
             profile = new_profile(0)
+            profile["buyBudgetType"] = "CLOSE"
             profile["pdf"].update(enabled=True, shortOnly=True, dailyMaEnabled=False,
                                   conditionCombine="OR")
             profile["bar"]["minute"].update(shortPeriod=2, longPeriod=3)
@@ -340,6 +341,7 @@ class AutoTradingServiceTests(unittest.TestCase):
             api = Api()
             service.kiwoom_api = api
             profile = new_profile(0)
+            profile["buyBudgetType"] = "CLOSE"
             profile["pdf"].update(enabled=True, shortOnly=True, dailyMaEnabled=False,
                                   conditionCombine="OR")
             profile["bar"]["minute"].update(shortPeriod=2, longPeriod=3)
@@ -510,6 +512,56 @@ class AutoTradingServiceTests(unittest.TestCase):
             })
             self.assertEqual(plan, {"000660": 2, "035420": 4, "005930": 4})
             self.assertEqual(service.storage.recent_orders(10), [])
+
+    def test_candidate_quantity_plan_applies_saved_buy_budget_buckets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = AutoTradingService(storage=Storage(Path(directory) / "ratio-plan.sqlite3"))
+            service.total_capital_limit = 1_000
+            service.close_buy_ratio = 50
+            service.balance_summary = BalanceSummary(
+                account="1234567890", orderable_amount=1_000,
+            )
+            service.watchlist_quotes = {
+                symbol: WatchlistQuote(symbol, current_price=10)
+                for symbol in ("005930", "000660", "035420")
+            }
+            settings = {
+                "005930": StrategySettings(profile={"buyBudgetType": "CLOSE"}),
+                "000660": StrategySettings(profile={"buyBudgetType": "OPEN"}),
+                "035420": StrategySettings(profile={"buyBudgetType": "UNASSIGNED"}),
+            }
+            candidates = {symbol: "BUY" for symbol in settings}
+            self.assertEqual(service.plan_candidate_quantities(candidates, settings), {
+                "005930": 50, "000660": 50,
+            })
+            service.close_buy_ratio = 0
+            self.assertEqual(service.plan_candidate_quantities(candidates, settings), {
+                "000660": 100,
+            })
+
+    def test_candidate_quantity_plan_subtracts_bucket_holdings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = AutoTradingService(storage=Storage(Path(directory) / "ratio-held.sqlite3"))
+            service.total_capital_limit = 1_000
+            service.close_buy_ratio = 50
+            service.balance_summary = BalanceSummary(
+                account="1234567890", orderable_amount=1_000,
+                total_evaluation=300,
+                holdings=(Holding("035420", "NAVER", 30, 10, 10, 0, 0),),
+            )
+            service.watchlist_quotes = {
+                "005930": WatchlistQuote("005930", current_price=10),
+                "000660": WatchlistQuote("000660", current_price=10),
+            }
+            settings = {
+                "005930": StrategySettings(profile={"buyBudgetType": "CLOSE"}),
+                "000660": StrategySettings(profile={"buyBudgetType": "OPEN"}),
+                "035420": StrategySettings(profile={"buyBudgetType": "CLOSE"}),
+            }
+            plan = service.plan_candidate_quantities(
+                {"005930": "BUY", "000660": "BUY"}, settings
+            )
+            self.assertEqual(plan, {"005930": 20, "000660": 50})
 
     def test_failed_quote_refresh_does_not_size_buy_from_old_price(self):
         class FailingQuoteApi:

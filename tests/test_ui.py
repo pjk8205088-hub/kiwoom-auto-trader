@@ -51,9 +51,11 @@ class UiHelperTests(unittest.TestCase):
         )
         app = SimpleNamespace(
             dashboard_watch_table=MagicMock(), dashboard_hold_table=MagicMock(),
-            dashboard_profile_buttons=[MagicMock() for _ in range(3)],
-            dashboard_conditions_var=MagicMock(), dashboard_averages_var=MagicMock(),
+            dashboard_capital_entry=MagicMock(),
+            dashboard_profile_vars=[MagicMock() for _ in range(3)],
             service=service, _strategy_profiles=profiles, _active_strategy_profile=0,
+            _selected_dashboard_symbol=lambda: "",
+            _selected_trading_baseline=lambda: None,
         )
         app.dashboard_watch_table.get_children.return_value = ()
         app.dashboard_hold_table.get_children.return_value = ()
@@ -62,9 +64,10 @@ class UiHelperTests(unittest.TestCase):
 
         watch_row = app.dashboard_watch_table.insert.call_args.kwargs["values"]
         holding_row = app.dashboard_hold_table.insert.call_args.kwargs["values"]
-        self.assertEqual(watch_row[:2], ("005930", "삼성전자"))
-        self.assertEqual(holding_row[0], "005930")
-        self.assertEqual(holding_row[-1], "2")
+        self.assertEqual(watch_row[:2], (1, "삼성전자"))
+        self.assertEqual(watch_row[3], "설정 1")
+        self.assertEqual(holding_row[:2], (1, "삼성전자"))
+        self.assertEqual(holding_row[3], "2")
 
     def test_connection_badge_distinguishes_live_from_mock(self):
         for mode, label, color in (
