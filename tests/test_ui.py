@@ -65,7 +65,8 @@ class UiHelperTests(unittest.TestCase):
         watch_row = app.dashboard_watch_table.insert.call_args.kwargs["values"]
         holding_row = app.dashboard_hold_table.insert.call_args.kwargs["values"]
         self.assertEqual(watch_row[:2], (1, "삼성전자"))
-        self.assertEqual(watch_row[3], "설정 1")
+        self.assertEqual(watch_row[2], "기본설정 1번")
+        self.assertEqual(watch_row[4], "매수허용")
         self.assertEqual(holding_row[:2], (1, "삼성전자"))
         self.assertEqual(holding_row[3], "2")
 

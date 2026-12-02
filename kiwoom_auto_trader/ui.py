@@ -1707,21 +1707,12 @@ class TraderApp(tk.Tk):
         watch_actions = ttk.Frame(left)
         watch_actions.grid(row=0, column=0, sticky="w", padx=5, pady=4)
         ttk.Button(watch_actions, text="거래종목 등록", command=self._open_watchlist_window).pack(side="left")
-        ttk.Button(watch_actions, text="설정", command=self._open_selected_dashboard_watch_profile).pack(
-            side="left", padx=(5, 0)
-        )
-        ttk.Button(watch_actions, text="매수금지 전환", command=self._toggle_dashboard_buy).pack(
-            side="left", padx=(5, 0)
-        )
-        ttk.Button(watch_actions, text="삭제", command=self._remove_dashboard_watch).pack(
-            side="left", padx=(5, 0)
-        )
         ttk.Button(right, text="보유종목 불러오기", command=self._request_balance).grid(
             row=0, column=0, sticky="w", padx=5, pady=4
         )
         self.dashboard_watch_table = ttk.Treeview(
             left,
-            columns=("번호", "종목", "거래금액", "기본설정", "매수금지", "현재가", "비고"),
+            columns=("번호", "종목", "기본설정", "상태", "매수 제어", "삭제"),
             show="headings",
         )
         self.dashboard_hold_table = ttk.Treeview(
@@ -1738,6 +1729,8 @@ class TraderApp(tk.Tk):
             scrollbar = ttk.Scrollbar(panel, orient="vertical", command=table.yview)
             scrollbar.grid(row=1, column=1, sticky="ns")
             table.configure(yscrollcommand=scrollbar.set)
+        self.dashboard_watch_table.bind("<Double-1>", self._on_dashboard_watch_double_click)
+        self.dashboard_watch_table.bind("<ButtonRelease-1>", self._on_dashboard_watch_click)
 
         lower = ttk.Frame(dashboard)
         lower.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
@@ -1751,12 +1744,10 @@ class TraderApp(tk.Tk):
             panel.grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 5, 5 if index < 2 else 0))
             panel.columnconfigure(0, weight=1)
             summary_var = tk.StringVar()
-            ttk.Label(panel, textvariable=summary_var, justify="left", wraplength=350).grid(
-                row=0, column=0, sticky="nw", padx=10, pady=(10, 4)
-            )
-            button = ttk.Button(panel, text="설정 편집", command=lambda i=index: self._open_dashboard_profile(i))
-            button.grid(row=1, column=0, sticky="w", padx=10, pady=(0, 10))
-            self.dashboard_profile_buttons.append(button)
+            summary_label = ttk.Label(panel, textvariable=summary_var, justify="left", wraplength=350)
+            summary_label.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+            summary_label.bind("<Double-Button-1>", lambda _event, i=index: self._open_dashboard_profile(i))
+            self.dashboard_profile_buttons.append(summary_label)
             self.dashboard_profile_vars.append(summary_var)
         footer = ttk.Frame(dashboard)
         footer.grid(row=4, column=0, sticky="ew", pady=(8, 0))
@@ -1810,6 +1801,23 @@ class TraderApp(tk.Tk):
         selection = self.dashboard_watch_table.selection()
         return normalize_symbol(selection[0]) if selection else ""
 
+    def _on_dashboard_watch_double_click(self, event) -> None:
+        row = self.dashboard_watch_table.identify_row(event.y)
+        if row:
+            self.dashboard_watch_table.selection_set(row)
+            self._open_selected_dashboard_watch_profile()
+
+    def _on_dashboard_watch_click(self, event) -> None:
+        row = self.dashboard_watch_table.identify_row(event.y)
+        column = self.dashboard_watch_table.identify_column(event.x)
+        if not row:
+            return
+        self.dashboard_watch_table.selection_set(row)
+        if column == "#5":
+            self._toggle_dashboard_buy(row)
+        elif column == "#6":
+            self._remove_dashboard_watch(row)
+
     def _dashboard_profile_index(self, symbol: str) -> int | None:
         return next((index for index, profile in enumerate(self._strategy_profiles[:3])
                      if normalize_symbol(profile.get("symbol", "")) == symbol), None)
@@ -1821,8 +1829,8 @@ class TraderApp(tk.Tk):
             return
         self._open_dashboard_profile(index)
 
-    def _toggle_dashboard_buy(self) -> None:
-        index = self._dashboard_profile_index(self._selected_dashboard_symbol())
+    def _toggle_dashboard_buy(self, symbol: str | None = None) -> None:
+        index = self._dashboard_profile_index(normalize_symbol(symbol or self._selected_dashboard_symbol()))
         if index is None:
             messagebox.showinfo("매수금지", "설정 1~3에 연결된 거래종목을 선택해 주세요.")
             return
@@ -1838,8 +1846,8 @@ class TraderApp(tk.Tk):
         self._save_strategy_profiles()
         self._refresh_dashboard()
 
-    def _remove_dashboard_watch(self) -> None:
-        symbol = self._selected_dashboard_symbol()
+    def _remove_dashboard_watch(self, symbol: str | None = None) -> None:
+        symbol = normalize_symbol(symbol or self._selected_dashboard_symbol())
         if not symbol:
             messagebox.showinfo("거래종목 삭제", "삭제할 거래종목을 선택해 주세요.")
             return
@@ -1881,22 +1889,31 @@ class TraderApp(tk.Tk):
                     symbol=symbol, name=profile.get("symbol_name", "")
                 ))
                 shown.add(symbol)
+        holdings = self.service.balance_summary.holdings if self.service.balance_summary else ()
+        held_symbols = {normalize_symbol(item.symbol) for item in holdings if item.quantity > 0}
         profile_indices = {
             normalize_symbol(profile.get("symbol", "")): index
             for index, profile in enumerate(self._strategy_profiles[:3])
             if normalize_symbol(profile.get("symbol", "")) not in ("", "000000")
         }
+        watch.sort(key=lambda quote: (
+            0 if quote.symbol in held_symbols else 1,
+            1 if quote.symbol in profile_indices and not self._strategy_profiles[
+                profile_indices[quote.symbol]
+            ].get("buyEnabled", True) else 0,
+            quote.name or quote.symbol,
+        ))
         for number, quote in enumerate(watch, start=1):
-            baseline = self.service.storage.trading_baseline(quote.symbol)
             profile_index = profile_indices.get(quote.symbol)
             linked = self._strategy_profiles[profile_index] if profile_index is not None else None
+            decision = getattr(self, "_monitor_decisions", {}).get(quote.symbol, "감시 대기")
+            status = "보유" if quote.symbol in held_symbols else decision
             self.dashboard_watch_table.insert("", "end", iid=quote.symbol, values=(
                 number, quote.name or quote.symbol,
-                f"{baseline.capital_limit:,.0f}" if baseline else "-",
-                f"설정 {profile_index + 1}" if profile_index is not None else "미연결",
-                "OFF" if linked and not linked.get("buyEnabled", True) else "ON",
-                f"{quote.current_price:,.0f}" if quote.current_price > 0 else "-",
-                getattr(self, "_monitor_decisions", {}).get(quote.symbol, "감시 대기"),
+                f"기본설정 {profile_index + 1}번" if profile_index is not None else "미연결",
+                status,
+                ("매수허용" if linked.get("buyEnabled", True) else "매수금지") if linked else "설정 필요",
+                "삭제",
             ))
         if selected_symbol and self.dashboard_watch_table.exists(selected_symbol):
             self.dashboard_watch_table.selection_set(selected_symbol)
